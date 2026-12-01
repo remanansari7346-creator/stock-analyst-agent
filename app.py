@@ -1,139 +1,355 @@
+import os
+import sys
+import tempfile
+import pandas as pd
+import yfinance as yf
 import streamlit as st
 import plotly.graph_objects as go
-from datetime import datetime
-from src.graph import build_stock_graph
+from fpdf import FPDF
 
-st.set_page_config(page_title="Multi-Agent Stock Analyst", page_icon="📈", layout="wide")
+# Ensure src/ is importable regardless of working directory
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+SRC_DIR = os.path.join(CURRENT_DIR, "src")
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
 
-def format_market_cap(mcap_cr):
-    if not isinstance(mcap_cr, (int, float)):
-        return "N/A"
-    if mcap_cr >= 100000:
-        return f"₹{mcap_cr / 100000:.2f}L Cr"
-    return f"₹{mcap_cr:,.0f} Cr"
+from graph import build_financial_graph
 
-def generate_markdown_report(state) -> str:
+st.set_page_config(
+    page_title="QuantAI — Multi-Agent Equity Research Terminal",
+    page_icon="📈",
+    layout="wide"
+)
+
+# Custom styling
+st.markdown("""
+<style>
+    .metric-card {
+        background-color: #111827;
+        border: 1px solid #1F2937;
+        border-radius: 10px;
+        padding: 16px;
+        text-align: center;
+    }
+    .badge-buy { background-color: #065F46; color: #A7F3D0; padding: 6px 14px; border-radius: 20px; font-weight: bold; }
+    .badge-sell { background-color: #7F1D1D; color: #FECACA; padding: 6px 14px; border-radius: 20px; font-weight: bold; }
+    .badge-hold { background-color: #78350F; color: #FDE68A; padding: 6px 14px; border-radius: 20px; font-weight: bold; }
+</style>
+""", unsafe_allow_html=True)
+
+
+def clean_unicode_for_pdf(text: str) -> str:
+    """Sanitizes Unicode punctuation so FPDF standard fonts render cleanly."""
+    replacements = {
+        "\u2011": "-", "\u2013": "-", "\u2014": "--",
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+        "\u20b9": "INR ", "₹": "INR ", "•": "-"
+    }
+    for k, v in replacements.items():
+        text = text.replace(k, v)
+    return text.encode("latin-1", "ignore").decode("latin-1")
+
+
+def generate_pdf_memo(state: dict) -> bytes:
+    report = state["final_report"]
     fund = state["fundamental_data"]
-    tech = state["technical_data"]
-    rep = state["final_report"]
-    news_md = "\n".join([f"- {n}" for n in state.get("news_headlines", [])])
-    
-    return f"""# Equity Research Report: {fund.get('company_name')} ({state['ticker']})
-**Generated on:** {datetime.now().strftime('%Y-%m-%d %H:%M')}  
-**AI Verdict:** {rep.overall_stance} (Confidence: {rep.confidence_score}/10)
+    quant = state["quant_data"]
 
----
+    pdf = FPDF()
+    pdf.set_margins(left=15, top=15, right=15)
+    pdf.add_page()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    w = pdf.epw  # Effective printable page width
 
-## 1. Executive Summary (Moderator Verdict)
-{rep.final_verdict}
+    # Header
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w, 10, clean_unicode_for_pdf(f"INSTITUTIONAL EQUITY RESEARCH: {report['ticker']}"))
+    pdf.set_font("Helvetica", "", 10)
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w, 6, clean_unicode_for_pdf(f"Company: {fund.get('company_name')} | Sector: {fund.get('sector')}"))
+    pdf.ln(4)
 
-## 2. Key Financial & Technical Snapshot
-- **Current Price:** ₹{fund.get('current_price')}
-- **Market Cap:** {format_market_cap(fund.get('market_cap_cr'))}
-- **P/E Ratio:** {fund.get('pe_ratio')}
-- **ROE:** {fund.get('roe_percent')}%
-- **50-DMA:** ₹{tech.get('sma_50')}
-- **14-Day RSI:** {tech.get('rsi_14')} ({tech.get('trend_signal')})
+    # Verdict Box
+    pdf.set_font("Helvetica", "B", 11)
+    verdict_line = (
+        f"Verdict: {report['recommendation']} | Confidence: {report['confidence_score']}% | "
+        f"30D Target: INR {report['target_price_30d']} | Stop-Loss: INR {report['stop_loss_price']} | "
+        f"Allocation: {report['suggested_allocation_pct']}%"
+    )
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w, 7, clean_unicode_for_pdf(verdict_line))
+    pdf.ln(3)
 
----
+    # Executive Summary
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w, 7, "1. Executive Investment Thesis")
+    pdf.set_font("Helvetica", "", 10)
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w, 6, clean_unicode_for_pdf(report["executive_summary"]))
+    pdf.ln(3)
 
-## 3. Bull Researcher Case (2-Round Debate)
-{state['bull_argument']}
+    # Quant & ML Metrics
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w, 7, "2. Quantitative ML & Risk Assessment")
+    pdf.set_font("Helvetica", "", 10)
+    ml = quant["ml_forecast"]
+    risk = quant["risk_metrics"]
+    mc = quant["monte_carlo_var"]
+    quant_summary = (
+        f"- LightGBM 5-Day Bullish Probability: {ml['ml_bullish_probability_5d']}% ({ml['ml_signal']}) | OOS Accuracy: {ml['walk_forward_oos_accuracy']}%\n"
+        f"- 30-Day Monte Carlo Range: INR {mc['mc_30d_bear_5pct_bound']} (5% VaR Floor) to INR {mc['mc_30d_bull_95pct_bound']} (95% Bound)\n"
+        f"- Sharpe Ratio: {risk['sharpe_ratio']} | Sortino Ratio: {risk['sortino_ratio']} | 1Y Max Drawdown: {risk['max_drawdown_1y_pct']}%\n"
+        f"- Verdict: {report['quant_risk_verdict']}"
+    )
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w, 6, clean_unicode_for_pdf(quant_summary))
+    pdf.ln(3)
 
----
+    # Bull vs Bear
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w, 7, "3. Key Bullish Catalysts")
+    pdf.set_font("Helvetica", "", 10)
+    for pt in report["bull_key_points"]:
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(w, 6, clean_unicode_for_pdf(f"- {pt}"))
+    pdf.ln(2)
 
-## 4. Bear Researcher Case (2-Round Debate)
-{state['bear_argument']}
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w, 7, "4. Key Bearish Risks")
+    pdf.set_font("Helvetica", "", 10)
+    for pt in report["bear_key_points"]:
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(w, 6, clean_unicode_for_pdf(f"- {pt}"))
+    pdf.ln(3)
 
----
+    # Audit Status
+    pdf.set_font("Helvetica", "I", 9)
+    pdf.set_x(pdf.l_margin)
+    pdf.multi_cell(w, 6, clean_unicode_for_pdf(f"Compliance Audit: {report['fact_check_status']}"))
 
-## 5. Recent News Headlines
-{news_md}
+    return bytes(pdf.output())
 
-*Disclaimer: Generated by an AI Multi-Agent system for educational purposes only.*
-"""
 
-st.title("📈 Multi-Agent AI Stock Research Analyst")
-st.caption("Powered by LangGraph (Parallel Agents + 2-Round Bull/Bear Debate) & Groq Llama-3.3-70B")
+def plot_candlestick(ticker: str):
+    df = yf.download(ticker, period="6mo", interval="1d", progress=False)
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df["SMA20"] = df["Close"].rolling(20).mean()
+    df["SMA50"] = df["Close"].rolling(50).mean()
+
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(
+        x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
+        name="Price"
+    ))
+    fig.add_trace(go.Scatter(x=df.index, y=df["SMA20"], line=dict(color="#38BDF8", width=1.5), name="20-DMA"))
+    fig.add_trace(go.Scatter(x=df.index, y=df["SMA50"], line=dict(color="#F59E0B", width=1.5), name="50-DMA"))
+    fig.update_layout(
+        title=f"{ticker} — 6-Month Price Action & Moving Averages",
+        template="plotly_dark",
+        xaxis_rangeslider_visible=False,
+        height=400
+    )
+    return fig
+
+
+def plot_monte_carlo(mc_data: dict, ticker: str):
+    paths = mc_data.get("sample_paths_for_plot", [])
+    fig = go.Figure()
+    days = list(range(1, len(paths) + 1))
+
+    if paths:
+        num_sims = len(paths[0])
+        for s in range(num_sims):
+            sim_series = [paths[d][s] for d in range(len(paths))]
+            fig.add_trace(go.Scatter(
+                x=days, y=sim_series, mode="lines",
+                line=dict(color="rgba(56, 189, 248, 0.25)", width=1),
+                showlegend=False
+            ))
+
+    fig.add_hline(y=mc_data["mc_30d_bull_95pct_bound"], line_dash="dash", line_color="#10B981",
+                  annotation_text=f"95% Bull Bound: ₹{mc_data['mc_30d_bull_95pct_bound']}")
+    fig.add_hline(y=mc_data["mc_30d_median_target"], line_dash="solid", line_color="#FBBF24",
+                  annotation_text=f"Median Target: ₹{mc_data['mc_30d_median_target']}")
+    fig.add_hline(y=mc_data["mc_30d_bear_5pct_bound"], line_dash="dash", line_color="#EF4444",
+                  annotation_text=f"5% VaR Floor: ₹{mc_data['mc_30d_bear_5pct_bound']}")
+
+    fig.update_layout(
+        title=f"{ticker} — 30-Day Geometric Brownian Motion Monte Carlo Paths",
+        xaxis_title="Trading Days Ahead",
+        yaxis_title="Simulated Price (INR)",
+        template="plotly_dark",
+        height=400
+    )
+    return fig
+
+
+def plot_sentiment_gauge(score: float):
+    fig = go.Figure(go.Indicator(
+        mode="gauge+number",
+        value=score,
+        domain={"x": [0, 1], "y": [0, 1]},
+        title={"text": "FinBERT Net Sentiment Index (-100 to +100)"},
+        gauge={
+            "axis": {"range": [-100, 100]},
+            "bar": {"color": "#38BDF8"},
+            "steps": [
+                {"range": [-100, -15], "color": "#7F1D1D"},
+                {"range": [-15, 15], "color": "#374151"},
+                {"range": [15, 100], "color": "#065F46"},
+            ],
+        }
+    ))
+    fig.update_layout(template="plotly_dark", height=320)
+    return fig
+
+
+# --- UI LAYOUT ---
+st.title("📈 QuantAI: Autonomous Multi-Agent Equity Research Terminal")
+st.caption("Powered by LangGraph Cyclic Debate • LightGBM Quant ML • Monte Carlo VaR • FinBERT NLP • Hybrid FAISS+BM25 RAG")
 
 with st.sidebar:
-    st.header("🔍 Stock Search")
-    query = st.text_input("NSE Stock Symbol daalein:", value="SBIN", placeholder="e.g., RELIANCE, TCS, INFY")
-    analyze_btn = st.button("Run Multi-Agent Analysis", type="primary", use_container_width=True)
-    st.markdown("---")
-    st.info("Note: Educational purpose only. Not SEBI registered financial advice.")
+    st.header("⚙️ Research Configuration")
+    ticker_input = st.text_input("NSE Stock Ticker", value="RELIANCE", help="Example: RELIANCE, TCS, HDFCBANK, INFY")
+    uploaded_pdf = st.file_uploader("Upload Quarterly Report / Concall PDF (Optional)", type=["pdf"])
+    run_btn = st.button("🚀 Run Multi-Agent Analysis", type="primary", use_container_width=True)
 
-if analyze_btn and query:
-    graph = build_stock_graph()
-    
-    with st.status("🤖 Multi-Agent Pipeline execute ho raha hai...", expanded=True) as status:
-        st.write("1️⃣ Parallel Workers: Fundamentals, Technicals & News fetch ho rahe hain...")
-        st.write("2️⃣ Adversarial Debate: Bull & Bear Analysts 2 rounds debate kar rahe hain...")
-        st.write("3️⃣ Chief Investment Officer: Structured verdict compile kar raha hai...")
-        
-        final_state = graph.invoke({"company_query": query})
-        status.update(label="✅ Analysis Complete!", state="complete", expanded=False)
+    st.divider()
+    st.markdown("**System Architecture:**")
+    st.markdown("- **Quant ML:** Walk-Forward LightGBM + 1,000-Path GBM Monte Carlo")
+    st.markdown("- **NLP:** `ProsusAI/finbert` Financial Sentiment")
+    st.markdown("- **RAG:** Reciprocal Rank Fusion (FAISS + BM25)")
+    st.markdown("- **Agents:** 2-Round Adversarial Bull vs. Bear + Risk Manager + CIO Auditor")
 
-    fund = final_state.get("fundamental_data", {})
-    tech = final_state.get("technical_data", {})
-    report = final_state.get("final_report")
+if run_btn:
+    temp_pdf_path = None
+    if uploaded_pdf is not None:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+            tmp.write(uploaded_pdf.read())
+            temp_pdf_path = tmp.name
 
-    if "error" in fund:
-        st.error(f"Error: {fund['error']} — Sahi NSE symbol check karein.")
-    else:
-        # Header + Download Button Row
-        head_col, btn_col = st.columns([3, 1])
-        with head_col:
-            st.subheader(f"🏢 {fund.get('company_name')} ({final_state['ticker']})")
-        with btn_col:
-            md_report = generate_markdown_report(final_state)
-            st.download_button(
-                label="📥 Download Report (.md)",
-                data=md_report,
-                file_name=f"{final_state['ticker']}_Research_Report.md",
-                mime="text/markdown",
-                use_container_width=True
-            )
+    with st.status("Executing Multi-Agent Quant & Research Pipeline...", expanded=True) as status:
+        st.write("🔍 Fetching Fundamentals, Running LightGBM Walk-Forward Model & Monte Carlo VaR...")
+        st.write("📰 Scoring Live Financial Headlines with FinBERT & Indexing PDF Documents...")
+        st.write("⚔️ Running 2-Round Adversarial Bull vs. Bear Debate & Risk Sizing...")
+        graph = build_financial_graph()
+        result_state = graph.invoke({"ticker": ticker_input, "pdf_path": temp_pdf_path})
+        st.session_state["analysis_state"] = result_state
+        status.update(label="Analysis Complete & Fact-Checked!", state="complete", expanded=False)
 
-        # Clean 5 Metrics (No Truncation)
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("Current Price", f"₹{fund.get('current_price')}")
-        m2.metric("Market Cap", format_market_cap(fund.get("market_cap_cr")))
-        m3.metric("P/E Ratio", fund.get("pe_ratio"))
-        m4.metric("14-Day RSI", tech.get("rsi_14"))
-        m5.metric("AI Stance", report.overall_stance, delta=f"Confidence: {report.confidence_score}/10")
+    if temp_pdf_path and os.path.exists(temp_pdf_path):
+        os.remove(temp_pdf_path)
 
-        st.markdown("---")
+if "analysis_state" in st.session_state:
+    state = st.session_state["analysis_state"]
+    report = state["final_report"]
+    fund = state["fundamental_data"]
+    quant = state["quant_data"]
+    nlp = state["nlp_data"]
 
-        # Moderator Final Verdict
-        stance_color = "green" if report.overall_stance == "Bullish" else "red" if report.overall_stance == "Bearish" else "orange"
-        st.markdown(f"### ⚖️ Moderator Final Verdict: :{stance_color}[{report.overall_stance}]")
-        st.info(report.final_verdict)
+    # Header & PDF Download
+    col_title, col_dl = st.columns([3, 1])
+    with col_title:
+        rec = report["recommendation"].upper()
+        badge_cls = "badge-buy" if "BUY" in rec else ("badge-sell" if "SELL" in rec else "badge-hold")
+        st.markdown(f"### {fund.get('company_name', report['ticker'])} (`{report['ticker']}`) &nbsp; <span class='{badge_cls}'>{rec}</span>", unsafe_allow_html=True)
+        st.success(f"🛡️ {report['fact_check_status']}")
+    with col_dl:
+        pdf_bytes = generate_pdf_memo(state)
+        st.download_button(
+            label="📄 Download PDF Research Memo",
+            data=pdf_bytes,
+            file_name=f"{report['ticker']}_Equity_Research.pdf",
+            mime="application/pdf",
+            use_container_width=True
+        )
 
-        # Candlestick + 50-DMA Chart
-        if "history_df" in tech:
-            st.subheader("📊 6-Month Price Action & 50-DMA")
-            df = tech["history_df"]
-            fig = go.Figure()
-            fig.add_trace(go.Candlestick(
-                x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="Price"
-            ))
-            fig.add_trace(go.Scatter(
-                x=df.index, y=df["SMA_50"], mode="lines", name="50-DMA", line=dict(color="orange", width=2)
-            ))
-            fig.update_layout(height=420, xaxis_rangeslider_visible=False, template="plotly_dark")
-            st.plotly_chart(fig, use_container_width=True)
+    # Top KPI Row
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Current Price", f"₹{fund.get('current_price', 0)}")
+    k2.metric("30D Target Price", f"₹{report['target_price_30d']}")
+    k3.metric("Stop-Loss Level", f"₹{report['stop_loss_price']}")
+    k4.metric("Suggested Allocation", f"{report['suggested_allocation_pct']}%")
+    k5.metric("CIO Confidence", f"{report['confidence_score']}%")
 
-        # 2-Round Bull vs Bear Debate
-        st.subheader("⚔️ 2-Round Bull vs. Bear Agent Debate")
-        col_bull, col_bear = st.columns(2)
-        with col_bull:
-            st.success("### 🐂 Bull Researcher Case")
-            st.markdown(final_state["bull_argument"])
-        with col_bear:
-            st.error("### 🐻 Bear Researcher Case")
-            st.markdown(final_state["bear_argument"])
+    st.info(f"**Executive Thesis:** {report['executive_summary']}")
 
-        with st.expander("📰 Fetched Market News Headlines"):
-            for news in final_state.get("news_headlines", []):
-                st.write(f"• {news}")
+    # Detailed Tabs
+    tab1, tab2, tab3, tab4 = st.tabs([
+        "📊 Quant ML & Monte Carlo",
+        "📰 FinBERT News Sentiment",
+        "⚔️ Adversarial Bull vs. Bear Debate",
+        "📑 Fundamentals & Hybrid RAG"
+    ])
+
+    with tab1:
+        ml = quant["ml_forecast"]
+        risk = quant["risk_metrics"]
+        mc = quant["monte_carlo_var"]
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("LightGBM 5D Bull Prob", f"{ml['ml_bullish_probability_5d']}%", ml["ml_signal"])
+        m2.metric("Walk-Forward OOS Acc", f"{ml['walk_forward_oos_accuracy']}%")
+        m3.metric("30D 95% Value at Risk", f"-{mc['value_at_risk_95_30d_pct']}%")
+        m4.metric("Sharpe / Sortino", f"{risk['sharpe_ratio']} / {risk['sortino_ratio']}")
+
+        st.caption(f"**Top ML Predictive Features:** {', '.join(ml['top_predictive_drivers'])} | **Quant Verdict:** {report['quant_risk_verdict']}")
+
+        c1, c2 = st.columns(2)
+        with c1:
+            st.plotly_chart(plot_candlestick(report["ticker"]), use_container_width=True)
+        with c2:
+            st.plotly_chart(plot_monte_carlo(mc, report["ticker"]), use_container_width=True)
+
+    with tab2:
+        g_col, list_col = st.columns([1, 2])
+        with g_col:
+            st.plotly_chart(plot_sentiment_gauge(nlp["net_sentiment_score"]), use_container_width=True)
+            st.metric("Overall NLP Regime", nlp["sentiment_regime"])
+        with list_col:
+            st.subheader("FinBERT Headline Scoring")
+            if nlp["headline_breakdown"]:
+                df_news = pd.DataFrame(nlp["headline_breakdown"])
+                st.dataframe(df_news, use_container_width=True, hide_index=True)
+            else:
+                st.warning("No recent headlines retrieved.")
+
+    with tab3:
+        st.subheader("Validated Key Takeaways")
+        b_col, s_col = st.columns(2)
+        with b_col:
+            st.markdown("#### 🐂 Bullish Catalysts")
+            for item in report["bull_key_points"]:
+                st.markdown(f"- {item}")
+        with s_col:
+            st.markdown("#### 🐻 Bearish Risks")
+            for item in report["bear_key_points"]:
+                st.markdown(f"- {item}")
+
+        st.divider()
+        st.subheader("Full Multi-Round Debate Transcript")
+        for idx in range(len(state["bull_arguments"])):
+            with st.expander(f"Round {idx + 1} — Bull vs. Bear Rebuttal", expanded=(idx == 1)):
+                r1, r2 = st.columns(2)
+                with r1:
+                    st.markdown("**🐂 Bull Agent:**")
+                    st.markdown(state["bull_arguments"][idx])
+                with r2:
+                    st.markdown("**🐻 Bear Agent:**")
+                    st.markdown(state["bear_arguments"][idx])
+
+    with tab4:
+        f_col, rag_col = st.columns([1, 2])
+        with f_col:
+            st.subheader("Fundamental Snapshot")
+            fund_df = pd.DataFrame(list(fund.items()), columns=["Metric", "Value"])
+            st.dataframe(fund_df, use_container_width=True, hide_index=True)
+        with rag_col:
+            st.subheader("Hybrid RAG Document Excerpts (FAISS + BM25)")
+            st.text_area("Retrieved Context with Page Citations", value=state["rag_context"], height=380)

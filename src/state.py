@@ -1,21 +1,30 @@
-from typing import TypedDict, List, Optional, Dict, Any
+from typing import TypedDict, List, Dict, Optional, Any
 from pydantic import BaseModel, Field
 
-class FinalReport(BaseModel):
-    ticker: str = Field(description="Normalized stock ticker symbol")
-    overall_stance: str = Field(description="Must be strictly 'Bullish', 'Bearish', or 'Neutral'")
-    confidence_score: int = Field(description="Confidence score from 1 to 10")
-    bull_summary: List[str] = Field(description="Top 3 key bullish points")
-    bear_summary: List[str] = Field(description="Top 3 key bearish points or risks")
-    final_verdict: str = Field(description="Balanced 3-4 line conclusion for an investor")
 
-class StockAnalysisState(TypedDict):
-    company_query: str
+class FinalReport(BaseModel):
+    ticker: str = Field(description="NSE Ticker symbol e.g. RELIANCE.NS")
+    recommendation: str = Field(description="STRONG BUY, BUY, HOLD, SELL, or STRONG SELL")
+    confidence_score: int = Field(description="Confidence score from 0 to 100")
+    target_price_30d: float = Field(description="Realistic 30-day target price in INR")
+    stop_loss_price: float = Field(description="Recommended stop-loss price in INR")
+    suggested_allocation_pct: float = Field(description="Recommended portfolio allocation % (0 to 15%)")
+    executive_summary: str = Field(description="Concise institutional-grade thesis summary")
+    bull_key_points: List[str] = Field(description="Top 3 validated bullish catalysts")
+    bear_key_points: List[str] = Field(description="Top 3 validated bearish risks")
+    quant_risk_verdict: str = Field(description="Interpretation of LightGBM forecast, VaR, and Sharpe ratio")
+    fact_check_status: str = Field(description="PASSED or FLAGGED with audit note on numerical accuracy")
+
+
+class AgentState(TypedDict):
     ticker: str
+    pdf_path: Optional[str]
     fundamental_data: Dict[str, Any]
-    technical_data: Dict[str, Any]
-    news_headlines: List[str]
-    bull_argument: str
-    bear_argument: str
+    quant_data: Dict[str, Any]
+    nlp_data: Dict[str, Any]
+    rag_context: str
     debate_round: int
-    final_report: Optional[FinalReport]
+    bull_arguments: List[str]
+    bear_arguments: List[str]
+    risk_assessment: Dict[str, Any]
+    final_report: Optional[Dict[str, Any]]

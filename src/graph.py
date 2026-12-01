@@ -1,52 +1,60 @@
 from langgraph.graph import StateGraph, START, END
-from src.state import StockAnalysisState
-from src.nodes import (
-    ticker_node,
-    fundamental_node,
-    technical_node,
-    news_node,
-    bull_node,
-    bear_node,
-    moderator_node,
+from state import AgentState
+from nodes import (
+    ingest_and_parallel_research_node,
+    bull_agent_node,
+    bear_agent_node,
+    risk_manager_node,
+    moderator_guardrail_node
 )
 
-def should_continue_debate(state: StockAnalysisState) -> str:
-    """Agar 2 rounds se kam debate hui hai toh wapas Bull ke paas bhejein, warna Moderator ke paas."""
-    if state.get("debate_round", 1) < 2:
-        return "bull_node"
-    return "moderator_node"
 
-def build_stock_graph():
-    workflow = StateGraph(StockAnalysisState)
+def should_continue_debate(state: AgentState) -> str:
+    """
+    Conditional edge: Run 2 full rounds of Bull vs Bear adversarial rebuttal
+    before moving to Risk Manager.
+    """
+    if state.get("debate_round", 0) < 2:
+        return "continue_debate"
+    return "to_risk_manager"
 
-    workflow.add_node("ticker_node", ticker_node)
-    workflow.add_node("fundamental_node", fundamental_node)
-    workflow.add_node("technical_node", technical_node)
-    workflow.add_node("news_node", news_node)
-    workflow.add_node("bull_node", bull_node)
-    workflow.add_node("bear_node", bear_node)
-    workflow.add_node("moderator_node", moderator_node)
 
-    workflow.add_edge(START, "ticker_node")
+def build_financial_graph():
+    workflow = StateGraph(AgentState)
 
-    # Parallel Fan-Out
-    workflow.add_edge("ticker_node", "fundamental_node")
-    workflow.add_edge("ticker_node", "technical_node")
-    workflow.add_edge("ticker_node", "news_node")
+    # Add Nodes
+    workflow.add_node("research_engine", ingest_and_parallel_research_node)
+    workflow.add_node("bull_agent", bull_agent_node)
+    workflow.add_node("bear_agent", bear_agent_node)
+    workflow.add_node("risk_manager", risk_manager_node)
+    workflow.add_node("moderator_cio", moderator_guardrail_node)
 
-    # Fan-In to Debate
-    workflow.add_edge(["fundamental_node", "technical_node", "news_node"], "bull_node")
-    workflow.add_edge("bull_node", "bear_node")
+    # Define Edges
+    workflow.add_edge(START, "research_engine")
+    workflow.add_edge("research_engine", "bull_agent")
+    workflow.add_edge("bull_agent", "bear_agent")
 
-    # Conditional Edge for 2-Round Debate Loop
+    # Cyclic Debate Loop (2 Rounds)
     workflow.add_conditional_edges(
-        "bear_node",
+        "bear_agent",
         should_continue_debate,
         {
-            "bull_node": "bull_node",
-            "moderator_node": "moderator_node",
+            "continue_debate": "bull_agent",
+            "to_risk_manager": "risk_manager"
         }
     )
 
-    workflow.add_edge("moderator_node", END)
+    workflow.add_edge("risk_manager", "moderator_cio")
+    workflow.add_edge("moderator_cio", END)
+
     return workflow.compile()
+
+
+# Quick end-to-end backend test
+if __name__ == "__main__":
+    import json
+
+    app_graph = build_financial_graph()
+    result = app_graph.invoke({"ticker": "RELIANCE", "pdf_path": None})
+    print("\n=== FINAL CIO REPORT ===")
+    print(json.dumps(result["final_report"], indent=2))
