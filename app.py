@@ -6,6 +6,7 @@ import yfinance as yf
 import streamlit as st
 import plotly.graph_objects as go
 from fpdf import FPDF
+from plotly.subplots import make_subplots
 
 # Ensure src/ is importable regardless of working directory
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -135,26 +136,106 @@ def generate_pdf_memo(state: dict) -> bytes:
     return bytes(pdf.output())
 
 
-def plot_candlestick(ticker: str):
-    df = yf.download(ticker, period="6mo", interval="1d", progress=False)
+def plot_pro_chart(ticker: str, timeframe: str = "6M"):
+    """
+    TradingView-style interactive chart with Timeframe selector,
+    Candlesticks, 20/50 EMA, Bollinger Bands, Volume, and RSI.
+    """
+    tf_map = {
+        "1D (5m)": ("1d", "5m"),
+        "5D (15m)": ("5d", "15m"),
+        "1M (1H)": ("1mo", "1h"),
+        "6M (Daily)": ("6mo", "1d"),
+        "1Y (Daily)": ("1y", "1d"),
+        "5Y (Weekly)": ("5y", "1wk"),
+    }
+    period, interval = tf_map.get(timeframe, ("6mo", "1d"))
+    clean_ticker = ticker.strip().upper()
+    if not clean_ticker.endswith((".NS", ".BO")):
+        clean_ticker = f"{clean_ticker}.NS"
+
+    df = yf.download(clean_ticker, period=period, interval=interval, progress=False)
+    if df.empty:
+        return None
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
-    df["SMA20"] = df["Close"].rolling(20).mean()
-    df["SMA50"] = df["Close"].rolling(50).mean()
 
-    fig = go.Figure()
+    # Indicators
+    df["EMA20"] = df["Close"].ewm(span=20, adjust=False).mean()
+    df["EMA50"] = df["Close"].ewm(span=50, adjust=False).mean()
+    sma20 = df["Close"].rolling(20).mean()
+    std20 = df["Close"].rolling(20).std()
+    df["BB_Upper"] = sma20 + (2 * std20)
+    df["BB_Lower"] = sma20 - (2 * std20)
+
+    # RSI (14)
+    delta = df["Close"].diff()
+    gain = delta.clip(lower=0).rolling(14).mean()
+    loss = (-delta.clip(upper=0)).rolling(14).mean()
+    rs = gain / (loss + 1e-9)
+    df["RSI"] = 100 - (100 / (1 + rs))
+
+    # 3-Row Subplots: Price (60%), Volume (20%), RSI (20%)
+    fig = make_subplots(
+        rows=3, cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.04,
+        row_heights=[0.60, 0.20, 0.20]
+    )
+
+    # Row 1: Candlesticks + EMAs + Bollinger Bands
     fig.add_trace(go.Candlestick(
         x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
-        name="Price"
-    ))
-    fig.add_trace(go.Scatter(x=df.index, y=df["SMA20"], line=dict(color="#38BDF8", width=1.5), name="20-DMA"))
-    fig.add_trace(go.Scatter(x=df.index, y=df["SMA50"], line=dict(color="#F59E0B", width=1.5), name="50-DMA"))
+        name="Price", increasing_line_color="#10B981", decreasing_line_color="#EF4444"
+    ), row=1, col=1)
+
+    fig.add_trace(go.Scatter(
+        x=df.index, y=df["EMA20"], line=dict(color="#38BDF8", width=1.5), name="20 EMA"
+    ), row=1, col=1)
+
+    fig.add_trace(go.Scatter(
+        x=df.index, y=df["EMA50"], line=dict(color="#F59E0B", width=1.5), name="50 EMA"
+    ), row=1, col=1)
+
+    fig.add_trace(go.Scatter(
+        x=df.index, y=df["BB_Upper"], line=dict(color="rgba(148, 163, 184, 0.35)", width=1, dash="dot"),
+        name="BB Upper"
+    ), row=1, col=1)
+
+    fig.add_trace(go.Scatter(
+        x=df.index, y=df["BB_Lower"], line=dict(color="rgba(148, 163, 184, 0.35)", width=1, dash="dot"),
+        fill="tonexty", fillcolor="rgba(148, 163, 184, 0.06)", name="BB Lower"
+    ), row=1, col=1)
+
+    # Row 2: Volume Bars
+    vol_colors = ["#10B981" if c >= o else "#EF4444" for c, o in zip(df["Close"], df["Open"])]
+    fig.add_trace(go.Bar(
+        x=df.index, y=df["Volume"], marker_color=vol_colors, name="Volume", opacity=0.75
+    ), row=2, col=1)
+
+    # Row 3: RSI
+    fig.add_trace(go.Scatter(
+        x=df.index, y=df["RSI"], line=dict(color="#A855F7", width=1.5), name="RSI (14)"
+    ), row=3, col=1)
+    fig.add_hline(y=70, line_dash="dash", line_color="#EF4444", row=3, col=1)
+    fig.add_hline(y=30, line_dash="dash", line_color="#10B981", row=3, col=1)
+
     fig.update_layout(
-        title=f"{ticker} — 6-Month Price Action & Moving Averages",
+        title=f"{clean_ticker} — Interactive Chart [{timeframe}]",
         template="plotly_dark",
         xaxis_rangeslider_visible=False,
-        height=400
+        height=680,
+        hovermode="x unified",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
     )
+    fig.update_yaxes(title_text="Price (INR)", row=1, col=1)
+    fig.update_yaxes(title_text="Volume", row=2, col=1)
+    fig.update_yaxes(title_text="RSI", range=[0, 100], row=3, col=1)
+
+    # Hide weekend/non-trading gaps for intraday charts
+    if "m" in interval or "h" in interval:
+        fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"]), dict(bounds=[15.5, 9.25], pattern="hour")])
+
     return fig
 
 
@@ -246,6 +327,28 @@ if run_btn:
     if temp_pdf_path and os.path.exists(temp_pdf_path):
         os.remove(temp_pdf_path)
 
+# --- INSTANT INTERACTIVE PRO CHART (Always Accessible) ---
+st.subheader("📊 Interactive Price Action & Technical Chart")
+chart_col1, chart_col2 = st.columns([3, 1])
+with chart_col1:
+    selected_tf = st.radio(
+        "Select Timeframe:",
+        options=["1D (5m)", "5D (15m)", "1M (1H)", "6M (Daily)", "1Y (Daily)", "5Y (Weekly)"],
+        index=3,
+        horizontal=True
+    )
+with chart_col2:
+    show_chart = st.toggle("Show Full Pro Chart", value=True)
+
+if show_chart and ticker_input.strip():
+    pro_fig = plot_pro_chart(ticker_input, selected_tf)
+    if pro_fig is not None:
+        st.plotly_chart(pro_fig, use_container_width=True)
+    else:
+        st.warning(f"Chart data unavailable for {ticker_input}. Check NSE symbol.")
+
+st.divider()
+
 if "analysis_state" in st.session_state:
     state = st.session_state["analysis_state"]
     report = state["final_report"]
@@ -301,11 +404,7 @@ if "analysis_state" in st.session_state:
 
         st.caption(f"**Top ML Predictive Features:** {', '.join(ml['top_predictive_drivers'])} | **Quant Verdict:** {report['quant_risk_verdict']}")
 
-        c1, c2 = st.columns(2)
-        with c1:
-            st.plotly_chart(plot_candlestick(report["ticker"]), use_container_width=True)
-        with c2:
-            st.plotly_chart(plot_monte_carlo(mc, report["ticker"]), use_container_width=True)
+        st.plotly_chart(plot_monte_carlo(mc, report["ticker"]), use_container_width=True)
 
     with tab2:
         g_col, list_col = st.columns([1, 2])
